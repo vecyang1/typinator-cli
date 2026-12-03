@@ -132,8 +132,12 @@ Across Paseo (`module 4869` / `module 4872`), Antigravity, Claude Code, Cursor, 
 | `ns⇧` / `nt⇧` / `not⇧` | ` /notion-mcp-connector ` | `/notion-mcp-connector` | Notion MCP connector skill (`not⇧` points to `{"ns⇧"}`) |
 | `img⇧` / `im⇧` / `ig⇧` | ` /image-gen-with-api ` | `/image-gen-with-api` | Image generation via API skill (`img⇧` and `ig⇧` alias `{"im⇧"}`; `Midjourney` uses `img⌘`) |
 | `cz⇧` | ` /image-gen-with-api via chatgpt2api-ops ` | `/image-gen-with-api` | Image generation via `chatgpt2api-ops` |
+| `ck⇧` / `ckk⇧` | `check relevant tools, cli, skills, mcp, workflow, context, docs, memory, past sessions etc first; /memory-vault check or note down if need; ` | `/memory-vault` | Pre-task context, tools, skills, memory & past-session check (`ckk⇧` appends `{return}`) |
 | `sk⇧` | ` /skill-creator do i need or absorb or skip; ` | `/skill-creator` | Atomic skill-creator evaluation prompt |
+| `sks⇧` | `Check relevant skills first; Create or update skills along the way when valuable... {"ct⇧"}{"cj⇧"}` | `/skill-creator`, `/skill-improver`, `/wheel-check` | Composite skills check + continuous skill writeback + wheel-check prompt (moved out of `ss⇧` on 2026-12-03) |
 | `ski⇧` | ` /skill-improver ` | `/skill-improver` | Meta-skill for hardening and evolving skills |
+| `ss⇧` | `use social channel to dig infomation aggresively ... {"tt⇧"} ... {"cj⇧"}{"mm⇧"}{"wc⇧"}` | Multi-channel research | Social-channel & demand/supply deep research macro in `Urls(browswers)` (DO NOT repurpose as a skills prompt; use `sks⇧` / `sk⇧` / `ck⇧`) |
+| `ss⌘` | `what stack u used? how u know above? source and quote; ... 严格报告三级数据漏斗指标... {return}` | Audit prompt | Post-research stack, source quote & 3-stage evidence funnel audit |
 | `wc⇧` | ` /wheel-check or use context7 ... /1password if need; /graphify` | `/wheel-check ...` | Atomic tab-free wheel-check + anti-fragmentation + UI observability + 1Password + Graphify macro (stored in `AI prompt.tyset/X3EF1387A`) |
 
 ---
@@ -200,9 +204,9 @@ In `-[TYStringPiece needsClipboard]` (`0x1000bf63a`) and `/Applications/Typinato
    - In Paseo (`applySlashCommandReplacement`, `module 4872`), selecting a slash command with `Tab` literally outputs `/command ` (command name + trailing space), and typing a space after `/command` immediately closes the `/` popup (`const o = /[/\s\n\r\t"']/;`).
    - Therefore, long prompt macros (`wc⇧`, `wcc⇧`, `sc⇧`, `scc⇧`, `sk⇧`, `mm⇧`, `mmm⇧`, `zq⇧`, `bag⇧`, `eg⇧`, `ggg⇧`, `egm⇧`, `egg⇧`) use a plain space after `/wheel-check`, `/scheduled-task-rescheduler`, `/skill-creator`, `/memory-vault`, or `/ego-browser` with **zero `{delay:0.25}{tab}`**, pasting the entire prompt in a single atomic `⌘V` while focus remains inside the `<textarea>`.
 2. **Modular Sub-Command Hierarchy (`0` `{tab}`s in Reusable Building Blocks)**:
-   - **Level-0 Atomic Blocks (`0` `{tab}`s)**: `fl⇧` (file-owner thinking), `crd⇧` (credentials/readiness/docs check), `dy⌘` (SSOT & unidirectional data flow), `ct⇧` (E2E verification + `{"fl⇧"}` + single-language output), `ck⇧` (context/tools/memory check), `pt⇧` (pattern/log/intake sidecar audit), `mm⇧` (`/memory-vault check or note down if need; `), `sk⇧` (`/skill-creator do i need or absorb or skip; `), `cj⇧` (`output in chinese`).
+   - **Level-0 Atomic Blocks (`0` `{tab}`s)**: `fl⇧` (file-owner thinking), `crd⇧` (credentials/readiness/docs check), `dy⌘` (SSOT & unidirectional data flow), `ct⇧` (E2E verification + `{"fl⇧"}` + single-language output), `ck⇧` (context/tools/skills/memory/past-sessions check), `pt⇧` (pattern/log/intake sidecar audit), `mm⇧` (`/memory-vault check or note down if need; `), `sk⇧` (`/skill-creator do i need or absorb or skip; `), `cj⇧` (`output in chinese`).
    - **Level-1 Long Slash Prompt Macros (`0` `{tab}`s, Atomic Paste)**: `wc⇧`, `wcc⇧`, `sc⇧` (composes `{"pt⇧"} {"cj⇧"}`), `scc⇧` (`{"sc⇧"}{return}`), `mmm⇧` (`{"mm⇧"}{return}`), `eg⇧`, `ggg⇧`, `egm⇧`, `egg⇧`, `zq⇧`, `bag⇧`.
-   - **Level-2 Composite Prompts (`0` `{tab}`s, composed via `{"..."}`)**: `tl⌘` (composes `{"dy⌘"}`, `{"crd⇧"}`, `{"ct⇧"}`, `{"cj⇧"}`), `tll⌘` (extends `{"tl⌘"}`), `doc⇧` / `sv⇧` (extends `{"ct⇧"}`), `ll⇧` / `lll⇧`, `ba⇧`, `bug⇧` (extends `{"tl⌘"}`), `ss⇧`.
+   - **Level-2 Composite Prompts (`0` `{tab}`s, composed via `{"..."}`)**: `tl⌘` (composes `{"dy⌘"}`, `{"crd⇧"}`, `{"ct⇧"}`, `{"cj⇧"}`), `tll⌘` (extends `{"tl⌘"}`), `doc⇧` / `sv⇧` (extends `{"ct⇧"}`), `ll⇧` / `lll⇧`, `ba⇧`, `bug⇧` (extends `{"tl⌘"}`), `sks⇧` (skills check + update + wheel-check; composes `{"ct⇧"}`, `{"cj⇧"}`), `ss⇧` (social-channel deep research in `Urls(browswers)`; composes `{"tt⇧"}`, `{"cj⇧"}`, `{"mm⇧"}`, `{"wc⇧"}`).
 
 
 
