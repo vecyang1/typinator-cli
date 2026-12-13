@@ -11,8 +11,8 @@ description: Use when an agent needs to inspect, search, add, update, delete, ex
 - **Source:** `https://github.com/vecyang1/typinator-cli`
 - **Author:** V
 - **Created:** 2026-08-28
-- **Updated:** 2026-11-07
-- **Version:** 1.6.1
+- **Updated:** 2026-12-13
+- **Version:** 1.6.2
 - **Review status:** `reviewed`
 
 Manage, configure, query, export, import, and audit Typinator expansion rules on macOS programmatically without manual UI interaction.
@@ -72,6 +72,9 @@ typinator audit --set "AI prompt"
 # Auto-fix invisible control characters across all rules
 typinator audit --fix
 
+# Clear binary strikeThrough (red X) & stale status=200 flags on disk (quietly restarts Typinator)
+typinator audit --fix-binary
+
 # Restart Typinator (recovers frozen, hung, or unresponsive app state)
 typinator restart
 typinator restart --force --json
@@ -118,3 +121,8 @@ typinator restore-snapshot <commit> --set "AI prompt"
 7. **Top-Right Search Filter Illusion in Typinator UI**: When a search filter is active in Typinator's top-right search bar (`Q <query>`), the left sidebar displays only the count of matching rules per set (e.g. `AI prompt: 4` instead of `143`). Always verify true rule counts via `typinator list-sets` before assuming rules were mass-deleted.
 8. **Never Launch Typinator Yourself (Silent Operation)**: Typinator opens its main window on every launch (its `Open Window at Start` preference), and `open -a`, `open -g -j`, `tell application "Typinator" to activate`, or an osascript call while the app is quit all show it. Let the CLI launch it: `typinator restart`, or any rule command, launches with a one-launch override that keeps the window closed and focus unchanged. Only `typinator quick-search` is visible, by design. After a Typinator update, run `scripts/live_check_silent_launch.sh` once (exit 0 = still silent); the unit tests cannot notice a renamed preference key.
 9. **Single Leading `{delay:0.25}{tab}` & 100-Char Paste Threshold (`multi_tab_paste_hazard`)**: Typinator switches from keystroke typing (`<= 100` chars) to async `⌘V` clipboard paste (`> 100` chars). Never place `{delay:0.25}{tab}` (or nested sub-commands containing `{tab}`) after `> 100` characters or chain multiple `{delay:0.25}{tab}` sequences in a single rule — doing so drops middle clipboard segments and fires raw `Tab` focus jumps out of chat composers (e.g. Paseo's `+` button). Keep reusable sub-commands (`fl⇧`, `crd⇧`, `dy⌘`, `ct⇧`, `ck⇧`, `tl⌘`) free of `{tab}` markers; see [Marker Syntax & Keystroke Reference — Section 9](references/syntax_and_markers.md).
+10. **Ergonis Subscribed Sets, Red-X (`strikeThrough`), Flush Race & Dev-App Exclusions**:
+    - Subscribed sets (e.g. `Product Names`, `AutoCorrection (US English)`, identified by `subscribe` in `.tyset/Index`) do **not** allow permanent rule deletion via AppleScript OSA — Typinator returns `OK` while keeping the rule and marking `strikeThrough=True` (red `X` + strikethrough in UI). `typinator delete` verifies post-delete removal and raises an error instead of falsely reporting success.
+    - When migrating `.tyset` bundles across Macs, stale `strikeThrough=True` flags and cached conflict `status=200` markers are invisible to AppleScript OSA. Always run `typinator audit` (which scans binary `.tyset/Index` archives) and `typinator audit --fix-binary` if red-X or stale status anomalies appear.
+    - After mutating rules via OSA, wait briefly (or verify via `typinator debug`) before quitting Typinator so in-memory edits flush to `.tyset/Index`.
+    - When enabling prose/auto-correction sets (`Product Names`, `Pairs`, `AutoCorrection`, `Auto-Capitalize Sentences`) on a developer Mac, exclude them for `Terminal.app`, `iTerm.app`, `Visual Studio Code.app`, and IDE apps in `Sets/Set Assignment` to prevent command/code pollution.

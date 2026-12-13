@@ -20,7 +20,7 @@ import time
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple, Callable
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 
 def _resolve_default_sync_repo() -> str:
     env_val = os.environ.get("TYPINATOR_SYNC_REPO")
@@ -653,7 +653,7 @@ def add_rule(
 
 
 def delete_rule(set_name: str, abbreviation: str) -> bool:
-    """Delete a rule from a specified rule set."""
+    """Delete a rule from a specified rule set, verifying post-delete removal."""
     existing = get_rule(set_name, abbreviation)
     if not existing:
         raise LookupError(f"Rule '{abbreviation}' not found in set '{set_name}'.")
@@ -667,6 +667,23 @@ def delete_rule(set_name: str, abbreviation: str) -> bool:
     res = run_applescript(sc)
     ok = res == "OK"
     if ok:
+        # Post-delete verification: Ergonis subscribed sets return "OK" from OSA
+        # while keeping the rule and marking it strikeThrough (red X) instead of deleting it.
+        still_present = get_rule(set_name, abbreviation)
+        if still_present is not None:
+            sub_info = get_set_subscription_info(set_name)
+            if sub_info.get("is_subscribed"):
+                raise RuntimeError(
+                    f"Rule '{abbreviation}' in subscribed set '{set_name}' "
+                    f"({sub_info.get('subscribe_url', 'subscribed')}) was NOT deleted: "
+                    f"Typinator subscribed sets do not allow permanent rule deletion via OSA "
+                    f"and mark removed items as strikeThrough (red X). "
+                    f"Run 'typinator audit --set \"{set_name}\" --fix-binary' to clear strikeThrough."
+                )
+            raise RuntimeError(
+                f"Post-delete verification failed: rule '{abbreviation}' still exists in set '{set_name}'."
+            )
+
         _RECENT_IN_MEMORY_UPDATES.pop((set_name, abbreviation), None)
         record_mutation_journal(
             action="delete",
@@ -782,7 +799,12 @@ def validate_nested_references(
     return warnings
 
 
-def audit_rules(fix: bool = False, set_name: Optional[str] = None) -> Dict[str, Any]:
+def audit_rules(
+    fix: bool = False,
+    set_name: Optional[str] = None,
+    fix_binary: bool = False,
+    live_sets_dir: str = DEFAULT_LIVE_SETS,
+) -> Dict[str, Any]:
     """
     Audit rules for:
     1. Invisible / rogue Unicode control characters (\\u2028, \\u2029, \\ufeff, \\u200b).
@@ -790,6 +812,7 @@ def audit_rules(fix: bool = False, set_name: Optional[str] = None) -> Dict[str, 
     3. Prefix collisions / prefix shadowing (where an active rule like 'img' shadows longer rules like 'img⇧').
     4. Empty abbreviation triggers in active sets.
     5. Nested reference integrity ({"abbr"}): dangling, ambiguous (multi-set shadow), or circular references.
+    6. Binary .tyset/Index health: strikeThrough (UI red X) and stale non-zero status codes (e.g. status=200).
     """
     global_rules = search_rules()
 
@@ -993,6 +1016,21 @@ def audit_rules(fix: bool = False, set_name: Optional[str] = None) -> Dict[str, 
                         f"Use the full canonical '/<command> ' with a plain trailing space instead of '{{delay:...}}{{tab}}'."
                     ),
                 })
+
+    # 5. Binary .tyset/Index anomaly scan (strikeThrough red-X & stale non-zero status)
+    target_set_names = sorted({r.get("set", "") for r in target_rules if r.get("set")})
+    if target_set_names:
+        binary_issues = scan_live_binary_health(
+            live_sets_dir=live_sets_dir,
+            set_names=target_set_names,
+        )
+        issues.extend(binary_issues)
+        if fix_binary and binary_issues:
+            bfix = fix_live_binary_health(
+                live_sets_dir=live_sets_dir,
+                set_name=set_name,
+            )
+            fixed_count += bfix.get("cleared_strikethrough", 0) + bfix.get("cleared_stale_status", 0)
 
     if set_name:
         filtered_issues = []
@@ -1527,6 +1565,270 @@ def parse_tyset_from_bytes(
             "rule_index": idx,
         }
     return rules_by_abbr
+
+
+def inspect_tyset_binary_health(index_bytes: bytes, set_name: str = "") -> Dict[str, Any]:
+    """
+    Inspect a `.tyset/Index` binary archive for UI-hidden anomalies that Typinator's
+    AppleScript OSA dictionary does not expose:
+    - `strikeThrough: True` (renders as a red X + strikethrough in Typinator UI, commonly
+      created when deleting/disabling rules in Ergonis subscribed sets).
+    - Non-zero `status` values (e.g. stale `status=200` cached conflict flags carried over
+      when migrating `.tyset` bundles across machines).
+    - Set-level subscription metadata (`subscribe` / `redirectSubscription`).
+    """
+    dec = decode_typinator_archive(index_bytes)
+    if not dec.startswith(b"bplist00"):
+        return {
+            "set": set_name,
+            "is_subscribed": False,
+            "subscribe_url": "",
+            "strikethrough_rules": [],
+            "stale_status_rules": [],
+        }
+    pl = plistlib.loads(dec)
+    objs = pl.get("$objects", [])
+    root_uid = pl.get("$top", {}).get("set")
+    root = _deref_uid(objs, root_uid) if isinstance(root_uid, plistlib.UID) else (objs[1] if len(objs) > 1 else {})
+    if not isinstance(root, dict):
+        return {
+            "set": set_name,
+            "is_subscribed": False,
+            "subscribe_url": "",
+            "strikethrough_rules": [],
+            "stale_status_rules": [],
+        }
+
+    resolved_set_name = str(_deref_uid(objs, root.get("name")) or set_name)
+
+    # Extract subscription URL from set options if present
+    subscribe_url = ""
+    opts_obj = _deref_uid(objs, root.get("options"))
+    if isinstance(opts_obj, dict) and "NS.keys" in opts_obj:
+        okeys = [_deref_uid(objs, k) for k in opts_obj.get("NS.keys", [])]
+        ovals = [_deref_uid(objs, v) for v in opts_obj.get("NS.objects", [])]
+        odict = dict(zip(okeys, ovals))
+        sub_val = odict.get("subscribe") or odict.get("redirectSubscription") or ""
+        if isinstance(sub_val, dict):
+            sub_val = sub_val.get("NS.string", "")
+        subscribe_url = str(sub_val or "")
+
+    strikethrough_rules: List[Dict[str, Any]] = []
+    stale_status_rules: List[Dict[str, Any]] = []
+
+    abbr_list_obj = _deref_uid(objs, root.get("abbreviations"))
+    if isinstance(abbr_list_obj, dict):
+        for item_uid in abbr_list_obj.get("NS.objects", []):
+            r = _deref_uid(objs, item_uid)
+            if not isinstance(r, dict):
+                continue
+            abbr_val = _deref_uid(objs, r.get("abbreviation"))
+            if isinstance(abbr_val, dict):
+                abbr_val = abbr_val.get("NS.string", "")
+            abbr_str = str(abbr_val or "")
+            if not abbr_str:
+                continue
+            if r.get("strikeThrough"):
+                strikethrough_rules.append({
+                    "abbreviation": abbr_str,
+                    "status": int(r.get("status") or 0),
+                })
+            st_val = r.get("status")
+            if st_val not in (0, None):
+                stale_status_rules.append({
+                    "abbreviation": abbr_str,
+                    "status": int(st_val),
+                })
+
+    return {
+        "set": resolved_set_name,
+        "is_subscribed": bool(subscribe_url),
+        "subscribe_url": subscribe_url,
+        "strikethrough_rules": strikethrough_rules,
+        "stale_status_rules": stale_status_rules,
+    }
+
+
+def patch_tyset_binary_health(index_bytes: bytes) -> Tuple[bytes, Dict[str, int]]:
+    """
+    Pure lossless patcher for a `.tyset/Index` binary archive:
+    clears all `strikeThrough` flags and resets non-zero `status` values to 0.
+    Round-trip verifies object graph integrity before returning.
+    """
+    dec = decode_typinator_archive(index_bytes)
+    if not dec.startswith(b"bplist00"):
+        raise ValueError("Index archive is not a valid bplist00 binary plist.")
+    pl = plistlib.loads(dec)
+    objs = pl.get("$objects", [])
+    cleared_strikethrough = 0
+    cleared_stale_status = 0
+
+    for obj in objs:
+        if isinstance(obj, dict) and "abbreviation" in obj:
+            if obj.pop("strikeThrough", None):
+                cleared_strikethrough += 1
+            if obj.get("status") not in (0, None):
+                obj["status"] = 0
+                cleared_stale_status += 1
+
+    new_bplist = plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
+    new_raw = decode_typinator_archive(new_bplist)
+    verify_pl = plistlib.loads(decode_typinator_archive(new_raw))
+    if len(verify_pl.get("$objects", [])) != len(objs):
+        raise RuntimeError("Binary archive round-trip verification failed: object count mismatch.")
+
+    return new_raw, {
+        "cleared_strikethrough": cleared_strikethrough,
+        "cleared_stale_status": cleared_stale_status,
+    }
+
+
+def _iter_live_tyset_indices(live_sets_dir: str) -> List[Tuple[str, str]]:
+    """Return list of (folder_set_name, index_path) for all `.tyset` bundles in `live_sets_dir`."""
+    if not live_sets_dir or not os.path.isdir(live_sets_dir):
+        return []
+    out: List[Tuple[str, str]] = []
+    for entry in sorted(os.listdir(live_sets_dir)):
+        if not entry.endswith(".tyset"):
+            continue
+        idx_path = os.path.join(live_sets_dir, entry, "Index")
+        if os.path.isfile(idx_path):
+            out.append((entry[:-6], idx_path))
+    return out
+
+
+def get_set_subscription_info(set_name: str, live_sets_dir: str = DEFAULT_LIVE_SETS) -> Dict[str, Any]:
+    """Check whether a live Typinator rule set on disk is an Ergonis subscribed set."""
+    for folder_name, idx_path in _iter_live_tyset_indices(live_sets_dir):
+        try:
+            with open(idx_path, "rb") as f:
+                info = inspect_tyset_binary_health(f.read(), set_name=folder_name)
+            if folder_name == set_name or info["set"] == set_name:
+                return {
+                    "set": info["set"],
+                    "is_subscribed": info["is_subscribed"],
+                    "subscribe_url": info["subscribe_url"],
+                }
+        except Exception:
+            continue
+    return {"set": set_name, "is_subscribed": False, "subscribe_url": ""}
+
+
+def scan_live_binary_health(
+    live_sets_dir: str = DEFAULT_LIVE_SETS,
+    set_names: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Scan live `.tyset/Index` bundles on disk for `strikeThrough` (red X) and stale non-zero
+    `status` codes. When `set_names` is provided, only inspects matching sets.
+    """
+    allowed = set(set_names) if set_names is not None else None
+    issues: List[Dict[str, Any]] = []
+    for folder_name, idx_path in _iter_live_tyset_indices(live_sets_dir):
+        try:
+            with open(idx_path, "rb") as f:
+                info = inspect_tyset_binary_health(f.read(), set_name=folder_name)
+        except Exception:
+            continue
+
+        resolved_name = info["set"]
+        # Match either folder stem or internal set name (e.g. 'My Abbreviations' vs 'Default Set')
+        if allowed is not None:
+            if folder_name not in allowed and resolved_name not in allowed:
+                if not (folder_name == "My Abbreviations" and "Default Set" in allowed):
+                    continue
+
+        display_set = "Default Set" if (folder_name == "My Abbreviations" and allowed and "Default Set" in allowed) else resolved_name
+        for item in info["strikethrough_rules"]:
+            sub_hint = " (Ergonis subscribed set)" if info["is_subscribed"] else ""
+            issues.append({
+                "type": "strikethrough_disabled",
+                "set": display_set,
+                "abbreviation": item["abbreviation"],
+                "is_subscribed": info["is_subscribed"],
+                "subscribe_url": info["subscribe_url"],
+                "note": (
+                    f"Rule '{item['abbreviation']}' in set '{display_set}'{sub_hint} has binary 'strikeThrough=True' "
+                    f"(displays red X + strikethrough in Typinator UI and is disabled). "
+                    f"Run 'typinator audit --fix-binary' to clear."
+                ),
+            })
+        for item in info["stale_status_rules"]:
+            issues.append({
+                "type": "stale_binary_status",
+                "set": display_set,
+                "abbreviation": item["abbreviation"],
+                "status_code": item["status"],
+                "note": (
+                    f"Rule '{item['abbreviation']}' in set '{display_set}' has stale non-zero binary status={item['status']} "
+                    f"(often cached from a prior conflict or another machine). "
+                    f"Run 'typinator audit --fix-binary' to reset to 0."
+                ),
+            })
+    return issues
+
+
+def fix_live_binary_health(
+    live_sets_dir: str = DEFAULT_LIVE_SETS,
+    set_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Clear binary `strikeThrough` and stale non-zero `status` flags across live `.tyset/Index`
+    files on disk. Gracefully quits Typinator before writing (so memory state cannot clobber
+    disk writes) and relaunches quietly via `launch_typinator_quietly()`.
+    """
+    targets: List[Tuple[str, str]] = []
+    for folder_name, idx_path in _iter_live_tyset_indices(live_sets_dir):
+        with open(idx_path, "rb") as f:
+            info = inspect_tyset_binary_health(f.read(), set_name=folder_name)
+        if set_name and folder_name != set_name and info["set"] != set_name:
+            if not (folder_name == "My Abbreviations" and set_name == "Default Set"):
+                continue
+        if info["strikethrough_rules"] or info["stale_status_rules"]:
+            targets.append((info["set"], idx_path))
+
+    if not targets:
+        return {"patched_sets": [], "cleared_strikethrough": 0, "cleared_stale_status": 0}
+
+    was_running = is_typinator_running()
+    if was_running:
+        try:
+            subprocess.run(
+                ["osascript", "-e", 'tell application "Typinator" to quit'],
+                capture_output=True,
+                timeout=3,
+            )
+        except Exception:
+            pass
+        deadline = time.time() + 4.0
+        while time.time() < deadline and is_typinator_running():
+            time.sleep(0.25)
+        if is_typinator_running():
+            subprocess.run(["killall", "-9", "Typinator"], capture_output=True, check=False)
+            time.sleep(0.5)
+
+    total_sk = 0
+    total_st = 0
+    patched_sets: List[str] = []
+    for sname, idx_path in targets:
+        with open(idx_path, "rb") as f:
+            raw = f.read()
+        new_raw, stats = patch_tyset_binary_health(raw)
+        with open(idx_path, "wb") as f:
+            f.write(new_raw)
+        total_sk += stats["cleared_strikethrough"]
+        total_st += stats["cleared_stale_status"]
+        patched_sets.append(sname)
+
+    if was_running:
+        launch_typinator_quietly()
+        time.sleep(1.0)
+
+    return {
+        "patched_sets": patched_sets,
+        "cleared_strikethrough": total_sk,
+        "cleared_stale_status": total_st,
+    }
 
 
 def load_set_rules_at_ref(
@@ -2186,9 +2488,10 @@ def main():
     p_import.add_argument("--overwrite", action="store_true", help="Overwrite existing rules with matching abbreviations")
 
     # audit
-    p_audit = subparsers.add_parser("audit", help="Audit rules for invisible characters, duplicate collisions, and prefix shadowing")
+    p_audit = subparsers.add_parser("audit", help="Audit rules for invisible characters, duplicate collisions, prefix shadowing, and binary red-X anomalies")
     p_audit.add_argument("--set", help="Audit specific rule set only")
-    p_audit.add_argument("--fix", action="store_true", help="Automatically sanitize invisible control characters")
+    p_audit.add_argument("--fix", action="store_true", help="Automatically sanitize invisible control characters and marker syntax")
+    p_audit.add_argument("--fix-binary", action="store_true", help="Clear binary strikeThrough (red X) and stale non-zero status flags on disk (quietly restarts Typinator)")
     p_audit.add_argument("--json", action="store_true", help="Output raw JSON")
 
     # debug
@@ -2406,7 +2709,7 @@ def main():
             print(f"✅ Import completed: Created {stats['created']}, Updated {stats['updated']}, Skipped {stats['skipped']}.")
 
         elif args.command == "audit":
-            res = audit_rules(fix=args.fix, set_name=args.set)
+            res = audit_rules(fix=args.fix, set_name=args.set, fix_binary=args.fix_binary)
             if args.json:
                 print(json.dumps(res, indent=2, ensure_ascii=False))
             else:
@@ -2435,6 +2738,16 @@ def main():
                         print(f"⚠️ Ambiguous Nested Reference in [{d['set']}] '{d['abbreviation']}': target '{d['target_abbreviation']}' in multiple sets {d['active_in_sets']}")
                     elif t == "circular_nested_reference":
                         print(f"⚠️ Circular Nested Reference in [{d['set']}] '{d['abbreviation']}': references itself '{d['target_abbreviation']}'")
+                    elif t == "reversed_tab_delay":
+                        print(f"⚠️ Reversed Tab/Delay in [{d['set']}] '{d['abbreviation']}': {d.get('note')}")
+                    elif t == "malformed_nested_reference":
+                        print(f"⚠️ Malformed Nested Reference in [{d['set']}] '{d['abbreviation']}': {d.get('note')}")
+                    elif t == "multi_tab_paste_hazard":
+                        print(f"⚠️ Tab/Paste Focus Hazard in [{d['set']}] '{d['abbreviation']}': {d.get('note')}")
+                    elif t == "strikethrough_disabled":
+                        print(f"🔴 Red-X StrikeThrough in [{d['set']}] '{d['abbreviation']}': {d.get('note')}")
+                    elif t == "stale_binary_status":
+                        print(f"🟠 Stale Binary Status ({d.get('status_code')}) in [{d['set']}] '{d['abbreviation']}': {d.get('note')}")
                 if res["issues_found"] == 0:
                     print("✨ All rules are clean! Zero anomalies detected.")
 

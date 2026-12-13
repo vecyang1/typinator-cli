@@ -5,6 +5,21 @@ All notable changes to the `typinator-cli` project will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-13
+
+### Added
+- **Binary `.tyset/Index` Health Audit & `--fix-binary` Gate (`strikethrough_disabled` / `stale_binary_status`)**:
+  - `typinator audit` now decodes live `.tyset/Index` binary archives alongside AppleScript OSA checks to detect UI-hidden `strikeThrough=True` rules (red `X` + strikethrough, invisible to Typinator's AppleScript dictionary) and stale non-zero `status` flags (e.g. `status=200` carried over when migrating `.tyset` bundles across machines).
+  - Added `typinator audit --fix-binary` (backed by `inspect_tyset_binary_health`, `patch_tyset_binary_health`, `scan_live_binary_health`, and `fix_live_binary_health`) to losslessly clear `strikeThrough` and reset stale non-zero `status` to `0` with round-trip `bplist00` verification and quiet relaunch via `launch_typinator_quietly()`.
+- **Subscribed-Set `delete_rule()` Post-Write Guard**:
+  - `delete_rule()` now verifies rule removal via `get_rule()` after AppleScript `delete` returns `"OK"`. For Ergonis subscribed sets (where Typinator refuses permanent deletion and marks items `strikeThrough` instead), `typinator delete` now raises an actionable error instead of falsely reporting success or writing a false entry to `mutations.jsonl`.
+
+### Fixed
+- **Human-Readable `typinator audit` Output Parity**:
+  - Added terminal formatting in `typinator audit` (non-JSON mode) for `multi_tab_paste_hazard`, `reversed_tab_delay`, `malformed_nested_reference`, `strikethrough_disabled`, and `stale_binary_status` so issues are never silently hidden behind summary counts.
+- **Agent Operational Rules (`SKILL.md`)**:
+  - Documented Ergonis subscribed-set behavior, binary red-X auditing, OSA flush timing before quit, and `Set Assignment` exclusions for terminals/IDEs.
+
 ## [1.6.1] - 2026-11-08
 
 ### Fixed
