@@ -4,6 +4,8 @@
 import unittest
 import sys
 import os
+import plistlib
+import tempfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts")))
 from unittest.mock import patch
@@ -14,7 +16,13 @@ from typinator_cli import (
     PrefixTrie,
     audit_rules,
     debug_trigger,
-    is_word_char
+    is_word_char,
+    decode_typinator_archive,
+    inspect_tyset_binary_health,
+    patch_tyset_binary_health,
+    scan_live_binary_health,
+    fix_live_binary_health,
+    delete_rule,
 )
 
 
@@ -303,6 +311,143 @@ class TestTypinatorAuditLogic(unittest.TestCase):
         self.assertIn("1p⇧", hazard_abbrs)
         self.assertIn("gf⇧", hazard_abbrs)
         self.assertIn("wc⇧", hazard_abbrs)
+
+    def _build_synthetic_tyset_index(self, set_name="Product Names", subscribed=True, rules=None):
+        """Construct an obfuscated NSKeyedArchiver bplist00 `.tyset/Index` for unit tests."""
+        rules = rules or [
+            {"abbreviation": "TomTom", "expansion": "TomTom", "status": 0, "strikeThrough": True},
+            {"abbreviation": "Dropbox", "expansion": "Dropbox", "status": 200},
+            {"abbreviation": "GitHub", "expansion": "GitHub", "status": 0},
+        ]
+        objects = ["$null"]
+        # 1: root set dict
+        objects.append({})
+        # 2: set name
+        objects.append(set_name)
+        # 3: options dict
+        opt_keys = []
+        opt_vals = []
+        if subscribed:
+            objects.append("subscribe")
+            opt_keys.append(plistlib.UID(len(objects) - 1))
+            objects.append("https://www.ergonis.com/subscriptions/productnames.typubset")
+            opt_vals.append(plistlib.UID(len(objects) - 1))
+        objects.append({"NS.keys": opt_keys, "NS.objects": opt_vals})
+        opts_uid = plistlib.UID(len(objects) - 1)
+
+        rule_uids = []
+        for r in rules:
+            objects.append(r["abbreviation"])
+            abbr_uid = plistlib.UID(len(objects) - 1)
+            objects.append(r["expansion"])
+            exp_uid = plistlib.UID(len(objects) - 1)
+            entry = {"abbreviation": abbr_uid, "expansion": exp_uid, "status": r.get("status", 0)}
+            if r.get("strikeThrough"):
+                entry["strikeThrough"] = True
+            objects.append(entry)
+            rule_uids.append(plistlib.UID(len(objects) - 1))
+
+        objects.append({"NS.objects": rule_uids})
+        abbr_list_uid = plistlib.UID(len(objects) - 1)
+
+        objects[1] = {
+            "name": plistlib.UID(2),
+            "options": opts_uid,
+            "abbreviations": abbr_list_uid,
+        }
+        pl = {
+            "$version": 100000,
+            "$archiver": "NSKeyedArchiver",
+            "$top": {"set": plistlib.UID(1)},
+            "$objects": objects,
+        }
+        return decode_typinator_archive(plistlib.dumps(pl, fmt=plistlib.FMT_BINARY))
+
+    def test_inspect_and_patch_tyset_binary_health(self):
+        raw = self._build_synthetic_tyset_index()
+        info = inspect_tyset_binary_health(raw, set_name="Product Names")
+        self.assertTrue(info["is_subscribed"])
+        self.assertIn("ergonis.com", info["subscribe_url"])
+        self.assertEqual([r["abbreviation"] for r in info["strikethrough_rules"]], ["TomTom"])
+        self.assertEqual([(r["abbreviation"], r["status"]) for r in info["stale_status_rules"]], [("Dropbox", 200)])
+
+        patched_raw, stats = patch_tyset_binary_health(raw)
+        self.assertEqual(stats, {"cleared_strikethrough": 1, "cleared_stale_status": 1})
+
+        after = inspect_tyset_binary_health(patched_raw, set_name="Product Names")
+        self.assertTrue(after["is_subscribed"])
+        self.assertEqual(after["strikethrough_rules"], [])
+        self.assertEqual(after["stale_status_rules"], [])
+
+    @patch("typinator_cli.search_rules")
+    def test_audit_detects_binary_strikethrough_and_stale_status(self, mock_search):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tyset_dir = os.path.join(tmpdir, "Product Names.tyset")
+            os.makedirs(tyset_dir)
+            with open(os.path.join(tyset_dir, "Index"), "wb") as f:
+                f.write(self._build_synthetic_tyset_index(set_name="Product Names"))
+
+            mock_search.return_value = [
+                {"abbreviation": "TomTom", "set": "Product Names", "set_enabled": True, "set_priority": 0, "rule_index": 0, "whole_word": True, "expansion": "TomTom"},
+                {"abbreviation": "Dropbox", "set": "Product Names", "set_enabled": True, "set_priority": 0, "rule_index": 1, "whole_word": True, "expansion": "Dropbox"},
+            ]
+            res = audit_rules(live_sets_dir=tmpdir)
+            types = [d["type"] for d in res["details"]]
+            self.assertIn("strikethrough_disabled", types)
+            self.assertIn("stale_binary_status", types)
+
+            # Filtering to another set excludes Product Names binary issues
+            res_other = audit_rules(set_name="OtherSet", live_sets_dir=tmpdir)
+            self.assertEqual(res_other["issues_found"], 0)
+
+    @patch("typinator_cli.is_typinator_running", return_value=False)
+    def test_fix_live_binary_health_patches_and_noops_when_clean(self, _mock_running):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tyset_dir = os.path.join(tmpdir, "Product Names.tyset")
+            os.makedirs(tyset_dir)
+            idx_path = os.path.join(tyset_dir, "Index")
+            with open(idx_path, "wb") as f:
+                f.write(self._build_synthetic_tyset_index(set_name="Product Names"))
+
+            res = fix_live_binary_health(live_sets_dir=tmpdir)
+            self.assertEqual(res["cleared_strikethrough"], 1)
+            self.assertEqual(res["cleared_stale_status"], 1)
+            self.assertEqual(res["patched_sets"], ["Product Names"])
+            self.assertEqual(scan_live_binary_health(live_sets_dir=tmpdir), [])
+
+            # Second run should cleanly no-op
+            res2 = fix_live_binary_health(live_sets_dir=tmpdir)
+            self.assertEqual(res2["patched_sets"], [])
+
+    @patch("typinator_cli.record_mutation_journal")
+    @patch("typinator_cli.get_set_subscription_info")
+    @patch("typinator_cli.run_applescript", return_value="OK")
+    @patch("typinator_cli.get_rule")
+    def test_delete_rule_raises_on_subscribed_set_silent_noop(
+        self, mock_get, _mock_osa, mock_sub, mock_journal
+    ):
+        existing_rule = {"set": "Product Names", "abbreviation": "TomTom", "expansion": "TomTom"}
+        # Rule still present after OSA delete returns "OK"
+        mock_get.side_effect = [existing_rule, existing_rule]
+        mock_sub.return_value = {
+            "set": "Product Names",
+            "is_subscribed": True,
+            "subscribe_url": "https://www.ergonis.com/subscriptions/productnames.typubset",
+        }
+        with self.assertRaises(RuntimeError) as ctx:
+            delete_rule("Product Names", "TomTom")
+        self.assertIn("subscribed set", str(ctx.exception))
+        self.assertIn("strikeThrough", str(ctx.exception))
+        mock_journal.assert_not_called()
+
+    @patch("typinator_cli.record_mutation_journal")
+    @patch("typinator_cli.run_applescript", return_value="OK")
+    @patch("typinator_cli.get_rule")
+    def test_delete_rule_succeeds_when_verified_removed(self, mock_get, _mock_osa, mock_journal):
+        existing_rule = {"set": "AI", "abbreviation": "tmp⇧", "expansion": "test"}
+        mock_get.side_effect = [existing_rule, None]
+        self.assertTrue(delete_rule("AI", "tmp⇧"))
+        mock_journal.assert_called_once()
 
 
 if __name__ == '__main__':
